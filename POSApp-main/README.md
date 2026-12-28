@@ -25,6 +25,15 @@ If Ant is not installed, you can still compile the source directly:
 javac -cp lib/sqlite-jdbc-3.49.1.0.jar -d /tmp/javapos-classes src/*.java
 ```
 
+## Windows Installer
+
+`build-installer-msi.bat` (MSI) and `build-installer.bat` (EXE) package the app
+with `jpackage`, which needs WiX Toolset 3.x. WiX is not stored in the repo:
+either install it and put it on `PATH`, or download
+[wix314-binaries.zip](https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip)
+and extract it to `tools\wix314\`, where the scripts look first. The GitHub
+"Build JavaPOS MSI" workflow downloads it automatically.
+
 ## Tests
 
 The JUnit 5 suite covers checkout totals and VAT, stock reservation, refunds,
