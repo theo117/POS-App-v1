@@ -3,3 +3,6 @@
 /JavaPOS/dist/
 /POSApp-main/dist/
 /POSApp-main/build/
+
+# Downloaded tool archives and editor extensions
+*.vsix
