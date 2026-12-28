@@ -1,0 +1,31 @@
+name: Tests
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "POSApp-main/**"
+      - ".github/workflows/tests.yml"
+  pull_request:
+    paths:
+      - "POSApp-main/**"
+      - ".github/workflows/tests.yml"
+
+jobs:
+  test:
+    name: JUnit
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up JDK
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Run tests
+        working-directory: POSApp-main
+        run: ./run-tests.sh

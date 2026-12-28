@@ -284,17 +284,18 @@ public class SaleRepository
     {
         try (
             PreparedStatement statement = connection.prepareStatement(
-                "INSERT INTO sale_items(sale_id, product_name, unit_price, quantity, line_total) VALUES (?, ?, ?, ?, ?)"
+                "INSERT INTO sale_items(sale_id, product_id, product_name, unit_price, quantity, line_total) VALUES (?, ?, ?, ?, ?, ?)"
             )
         )
         {
             for (CartItem item : cartItems)
             {
                 statement.setInt(1, saleId);
-                statement.setString(2, item.getProduct().getName());
-                statement.setBigDecimal(3, item.getProduct().getUnitPrice());
-                statement.setInt(4, item.getQuantity());
-                statement.setBigDecimal(5, item.getLineTotal());
+                setNullableInt(statement, 2, item.getProduct().getId());
+                statement.setString(3, item.getProduct().getName());
+                statement.setBigDecimal(4, item.getProduct().getUnitPrice());
+                statement.setInt(5, item.getQuantity());
+                statement.setBigDecimal(6, item.getLineTotal());
                 statement.addBatch();
             }
 
@@ -306,17 +307,18 @@ public class SaleRepository
     {
         try (
             PreparedStatement statement = connection.prepareStatement(
-                "INSERT INTO sale_items(sale_id, product_name, unit_price, quantity, line_total) VALUES (?, ?, ?, ?, ?)"
+                "INSERT INTO sale_items(sale_id, product_id, product_name, unit_price, quantity, line_total) VALUES (?, ?, ?, ?, ?, ?)"
             )
         )
         {
             for (SaleItemRecord item : originalItems)
             {
                 statement.setInt(1, refundSaleId);
-                statement.setString(2, item.getProductName());
-                statement.setBigDecimal(3, item.getUnitPrice());
-                statement.setInt(4, -item.getQuantity());
-                statement.setBigDecimal(5, item.getLineTotal().negate());
+                setNullableInt(statement, 2, item.getProductId());
+                statement.setString(3, item.getProductName());
+                statement.setBigDecimal(4, item.getUnitPrice());
+                statement.setInt(5, -item.getQuantity());
+                statement.setBigDecimal(6, item.getLineTotal().negate());
                 statement.addBatch();
             }
             statement.executeBatch();
@@ -343,6 +345,11 @@ public class SaleRepository
         {
             Product storedProduct = productRepository.findById(connection, item.getProduct().getId());
             int updatedStock = storedProduct.getStockQuantity() - item.getQuantity();
+            if (updatedStock < 0)
+            {
+                // Reached when the same product appears on more than one cart line.
+                throw new SQLException("Insufficient stock for " + storedProduct.getName() + ". Available: " + storedProduct.getStockQuantity());
+            }
             productRepository.updateStock(connection, storedProduct.getId(), updatedStock);
             inventoryRepository.recordSaleMovement(connection, storedProduct, item.getQuantity());
         }
@@ -352,7 +359,9 @@ public class SaleRepository
     {
         for (SaleItemRecord item : originalItems)
         {
-            Product product = findProductByName(connection, item.getProductName());
+            Product product = item.getProductId() != null
+                ? productRepository.findById(connection, item.getProductId())
+                : findProductByName(connection, item.getProductName());
             if (product == null)
             {
                 throw new SQLException("Product no longer exists: " + item.getProductName());
@@ -399,7 +408,7 @@ public class SaleRepository
 
         try (
             PreparedStatement statement = connection.prepareStatement(
-                "SELECT product_name, unit_price, quantity, line_total FROM sale_items WHERE sale_id = ? ORDER BY id ASC"
+                "SELECT product_id, product_name, unit_price, quantity, line_total FROM sale_items WHERE sale_id = ? ORDER BY id ASC"
             )
         )
         {
@@ -409,6 +418,7 @@ public class SaleRepository
                 while (resultSet.next())
                 {
                     items.add(new SaleItemRecord(
+                        (Integer) resultSet.getObject("product_id"),
                         resultSet.getString("product_name"),
                         resultSet.getBigDecimal("unit_price"),
                         resultSet.getInt("quantity"),
@@ -464,6 +474,18 @@ public class SaleRepository
             resultSet.getString("status"),
             (Integer) resultSet.getObject("related_sale_id")
         );
+    }
+
+    private void setNullableInt(PreparedStatement statement, int parameterIndex, Integer value) throws SQLException
+    {
+        if (value == null)
+        {
+            statement.setNull(parameterIndex, Types.INTEGER);
+        }
+        else
+        {
+            statement.setInt(parameterIndex, value);
+        }
     }
 
     private void bindDateRange(PreparedStatement statement, LocalDate startDate, LocalDate endDate) throws SQLException

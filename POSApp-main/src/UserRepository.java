@@ -68,6 +68,31 @@ public class UserRepository
         return null;
     }
 
+    public UserAccount findById(int id) throws SQLException
+    {
+        try (Connection connection = databaseManager.getConnection();
+             PreparedStatement statement = connection.prepareStatement(
+                 "SELECT id, username, role, active, must_change_password FROM users WHERE id = ?"
+             ))
+        {
+            statement.setInt(1, id);
+            try (ResultSet resultSet = statement.executeQuery())
+            {
+                if (resultSet.next())
+                {
+                    return new UserAccount(
+                        resultSet.getInt("id"),
+                        resultSet.getString("username"),
+                        resultSet.getString("role"),
+                        resultSet.getInt("active") == 1,
+                        resultSet.getInt("must_change_password") == 1
+                    );
+                }
+            }
+        }
+        return null;
+    }
+
     public List<UserAccount> findAll() throws SQLException
     {
         List<UserAccount> users = new ArrayList<>();
