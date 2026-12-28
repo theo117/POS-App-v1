@@ -146,8 +146,20 @@ function numberValue(value) {
     return Number(value || 0);
 }
 
+// Escape any text that came from the server or user input before putting it
+// into innerHTML. Product names, notes, etc. are user-editable, so rendering
+// them raw would let one account run script in another account's browser.
+function escapeHtml(value) {
+    return String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
 function renderEmpty(container, message = "No data to show yet.") {
-    container.innerHTML = `<div class="empty-state">${message}</div>`;
+    container.innerHTML = `<div class="empty-state">${escapeHtml(message)}</div>`;
 }
 
 function getCartQuantity() {
@@ -189,9 +201,9 @@ function renderMetrics(dashboard) {
 
     elements.metricsGrid.innerHTML = cards.map(card => `
         <article class="metric-card">
-            <span class="metric-label">${card.label}</span>
-            <strong class="metric-value">${card.value}</strong>
-            <span class="metric-note">${card.note}</span>
+            <span class="metric-label">${escapeHtml(card.label)}</span>
+            <strong class="metric-value">${escapeHtml(card.value)}</strong>
+            <span class="metric-note">${escapeHtml(card.note)}</span>
         </article>
     `).join("");
 }
@@ -199,8 +211,8 @@ function renderMetrics(dashboard) {
 function renderCategories(categories) {
     const options = ["ALL"].concat(categories);
     elements.categoryChips.innerHTML = options.map(category => `
-        <button class="chip ${state.selectedCategory === category ? "chip-active" : ""}" data-category="${category}">
-            ${category === "ALL" ? "All Products" : category}
+        <button class="chip ${state.selectedCategory === category ? "chip-active" : ""}" data-category="${escapeHtml(category)}">
+            ${escapeHtml(category === "ALL" ? "All Products" : category)}
         </button>
     `).join("");
 }
@@ -218,14 +230,14 @@ function renderProducts(products) {
         return `
             <button class="product-card" data-product-id="${product.id}" ${disabled}>
                 <div class="product-meta">
-                    <span class="chip">${product.category}</span>
-                    <span>${product.barcode || "No barcode"}</span>
+                    <span class="chip">${escapeHtml(product.category)}</span>
+                    <span>${escapeHtml(product.barcode || "No barcode")}</span>
                 </div>
-                <h3>${product.name}</h3>
+                <h3>${escapeHtml(product.name)}</h3>
                 <strong class="price-tag">${money(product.price)}</strong>
                 <div class="product-meta">
                     <span class="stock-tag ${stockClass}">${stockLabel}: ${product.stockQuantity}</span>
-                    <span>#${product.displayOrder}</span>
+                    <span>#${escapeHtml(product.displayOrder)}</span>
                 </div>
             </button>
         `;
@@ -247,8 +259,8 @@ function renderFastMovers(dashboard) {
         const summary = byName.get(product.name);
         return `
             <button class="fast-mover-card" data-fast-product-id="${product.id}">
-                <span class="chip">${product.category}</span>
-                <strong>${product.name}</strong>
+                <span class="chip">${escapeHtml(product.category)}</span>
+                <strong>${escapeHtml(product.name)}</strong>
                 <span>${money(product.price)}</span>
                 <small>${summary.quantitySold} sold today</small>
             </button>
@@ -268,8 +280,8 @@ function renderLowStock(products) {
     renderKeyValueList(elements.lowStockList, products, product => `
         <div class="list-item">
             <div>
-                <strong>${product.name}</strong>
-                <span>${product.category} / ${product.barcode || "No barcode"}</span>
+                <strong>${escapeHtml(product.name)}</strong>
+                <span>${escapeHtml(product.category)} / ${escapeHtml(product.barcode || "No barcode")}</span>
             </div>
             <div>
                 <strong>${product.stockQuantity}</strong>
@@ -283,7 +295,7 @@ function renderPayments(payments) {
     renderKeyValueList(elements.paymentMix, payments, payment => `
         <div class="list-item">
             <div>
-                <strong>${payment.paymentMethod}</strong>
+                <strong>${escapeHtml(payment.paymentMethod)}</strong>
                 <span>${payment.transactionCount} transactions</span>
             </div>
             <div>
@@ -298,7 +310,7 @@ function renderTopProducts(products) {
     renderKeyValueList(elements.topProductsList, products, product => `
         <div class="list-item">
             <div>
-                <strong>${product.productName}</strong>
+                <strong>${escapeHtml(product.productName)}</strong>
                 <span>${product.quantitySold} sold</span>
             </div>
             <div>
@@ -316,7 +328,7 @@ function renderRecentSales(sales) {
     }
 
     elements.recentSales.innerHTML = sales.map(sale => {
-        const statusClass = `status-${String(sale.status || "").toLowerCase()}`;
+        const statusClass = `status-${escapeHtml(String(sale.status || "").toLowerCase())}`;
         const refundButton = sale.status === "COMPLETED" && state.currentUser && state.currentUser.admin
             ? `<button class="ghost-action sale-refund-button" data-refund-sale-id="${sale.id}">Refund</button>`
             : `<span class="panel-note">Closed</span>`;
@@ -328,10 +340,10 @@ function renderRecentSales(sales) {
                 </div>
                 <div>
                     <strong>${money(sale.total)}</strong>
-                    <span>${sale.paymentMethod}</span>
+                    <span>${escapeHtml(sale.paymentMethod)}</span>
                 </div>
                 <div>
-                    <span class="status-badge ${statusClass}">${sale.status}</span>
+                    <span class="status-badge ${statusClass}">${escapeHtml(sale.status)}</span>
                 </div>
                 <div>
                     <strong>${money(sale.tax)}</strong>
@@ -355,7 +367,7 @@ function renderCart() {
         elements.cartItems.innerHTML = state.cart.map(item => `
             <div class="cart-row">
                 <div class="cart-row-copy">
-                    <strong>${item.name}</strong>
+                    <strong>${escapeHtml(item.name)}</strong>
                     <span>${money(item.price)} each</span>
                 </div>
                 <div class="cart-row-controls">
@@ -460,7 +472,7 @@ function printReceipt() {
                     body { font-family: "Courier New", monospace; padding: 24px; white-space: pre-wrap; }
                 </style>
             </head>
-            <body>${state.lastReceipt.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</body>
+            <body>${escapeHtml(state.lastReceipt)}</body>
         </html>
     `);
     printWindow.document.close();
@@ -495,7 +507,7 @@ function renderCloseout(closeout) {
     renderKeyValueList(elements.closeoutPayments, closeout.payments, payment => `
         <div class="list-item">
             <div>
-                <strong>${payment.paymentMethod}</strong>
+                <strong>${escapeHtml(payment.paymentMethod)}</strong>
                 <span>${payment.transactionCount} transactions</span>
             </div>
             <div>
@@ -519,8 +531,8 @@ function renderAdminProducts(products) {
 
     elements.adminProductsTable.innerHTML = products.map(product => `
         <button class="admin-row" data-admin-product-id="${product.id}">
-            <strong>#${product.id} ${product.name}</strong>
-            <span>${product.category} / ${money(product.price)} / stock ${product.stockQuantity}</span>
+            <strong>#${product.id} ${escapeHtml(product.name)}</strong>
+            <span>${escapeHtml(product.category)} / ${money(product.price)} / stock ${product.stockQuantity}</span>
         </button>
     `).join("");
 }
@@ -533,8 +545,8 @@ function renderAdminMovements(movements) {
 
     elements.adminMovementsTable.innerHTML = movements.map(movement => `
         <div class="admin-row admin-row-static">
-            <strong>${movement.productName} / ${movement.movementType}</strong>
-            <span>${movement.quantityDelta} units / ${movement.note || "No note"}</span>
+            <strong>${escapeHtml(movement.productName)} / ${escapeHtml(movement.movementType)}</strong>
+            <span>${escapeHtml(movement.quantityDelta)} units / ${escapeHtml(movement.note || "No note")}</span>
         </div>
     `).join("");
 }
@@ -543,16 +555,16 @@ function renderAdminRuntimeInfo(runtime) {
     elements.adminRuntimeInfo.innerHTML = `
         <div class="admin-row admin-row-static">
             <strong>Database</strong>
-            <span>${runtime.databasePath}</span>
+            <span>${escapeHtml(runtime.databasePath)}</span>
         </div>
         <div class="admin-row admin-row-static">
             <strong>Application data</strong>
-            <span>${runtime.applicationDataPath}</span>
+            <span>${escapeHtml(runtime.applicationDataPath)}</span>
         </div>
         ${runtime.accessUrls.map(url => `
             <div class="admin-row admin-row-static">
                 <strong>Access URL</strong>
-                <span>${url}</span>
+                <span>${escapeHtml(url)}</span>
             </div>
         `).join("")}
     `;
@@ -681,7 +693,7 @@ function addProductByBarcode(barcode) {
 
     addProductToCart(product);
     elements.barcodeInput.value = "";
-    showCheckoutNotice(`${product.name} added to cart.`, "success");
+    showCheckoutNotice(`${escapeHtml(product.name)} added to cart.`, "success");
 }
 
 async function loadDashboard() {

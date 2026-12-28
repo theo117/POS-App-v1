@@ -29,6 +29,11 @@ public class PosApiServer
 {
     private static final BigDecimal TAX_RATE_PERCENT = new BigDecimal("15.0");
     private static final DateTimeFormatter RECEIPT_TIME_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    // Must match the options offered by the desktop and web checkout screens.
+    private static final List<String> PAYMENT_METHODS = List.of("Cash", "Visa Card", "Master Card");
+    private static final int MAX_REQUEST_BODY_BYTES = 64 * 1024;
+    private static final long MAX_DRAIN_BYTES = 4L * 1024 * 1024;
+    private static final int MAX_LINE_QUANTITY = 10_000;
     private final int port;
     private final DatabaseManager databaseManager;
     private final ProductRepository productRepository;
@@ -39,6 +44,7 @@ public class PosApiServer
     private final Path staticDirectory;
     private final boolean useClasspathStaticAssets;
     private final ReceiptService receiptService;
+    private final LoginThrottle loginThrottle = new LoginThrottle();
     private HttpServer server;
 
     public PosApiServer(
@@ -193,11 +199,7 @@ public class PosApiServer
 
                 if ("/api/health".equals(path))
                 {
-                    writeJson(exchange, 200, Map.of(
-                        "status", "ok",
-                        "databasePath", databaseManager.getDatabasePath().toString(),
-                        "uiPath", useClasspathStaticAssets ? "classpath:/modern-ui" : staticDirectory.toString()
-                    ));
+                    writeJson(exchange, 200, Map.of("status", "ok"));
                     return;
                 }
 
@@ -294,6 +296,15 @@ public class PosApiServer
 
                 writeJson(exchange, 404, Map.of("error", "Not found."));
             }
+            catch (PayloadTooLargeException ex)
+            {
+                writeJson(exchange, 413, Map.of("error", ex.getMessage()));
+            }
+            catch (TooManyAttemptsException ex)
+            {
+                exchange.getResponseHeaders().set("Retry-After", String.valueOf(ex.retryAfterSeconds));
+                writeJson(exchange, 429, Map.of("error", ex.getMessage()));
+            }
             catch (IllegalArgumentException ex)
             {
                 writeJson(exchange, 400, Map.of("error", ex.getMessage()));
@@ -351,7 +362,7 @@ public class PosApiServer
 
     private void serveClasspathAsset(HttpExchange exchange, String rawPath) throws IOException
     {
-        String resourcePath = "/".equals(rawPath) ? "modern-ui/index.html" : "modern-ui/" + rawPath.substring(1);
+        String resourcePath = "/".equals(rawPath) || rawPath.contains("..") ? "modern-ui/index.html" : "modern-ui/" + rawPath.substring(1);
         InputStream stream = PosApiServer.class.getClassLoader().getResourceAsStream(resourcePath);
         if (stream == null)
         {
@@ -491,8 +502,12 @@ public class PosApiServer
 
     private Map<String, Object> createSale(HttpExchange exchange) throws IOException, SQLException
     {
-        Map<String, String> parameters = parseQuery(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+        Map<String, String> parameters = parseQuery(readBody(exchange));
         String paymentMethod = parameters.getOrDefault("paymentMethod", "Cash").trim();
+        if (!PAYMENT_METHODS.contains(paymentMethod))
+        {
+            throw new IllegalArgumentException("Payment method must be one of: " + String.join(", ", PAYMENT_METHODS) + ".");
+        }
         String itemsValue = parameters.getOrDefault("items", "").trim();
         String cashValue = parameters.getOrDefault("cashAmount", "").trim();
 
@@ -511,7 +526,7 @@ public class PosApiServer
         BigDecimal cashAmount = BigDecimal.ZERO;
         BigDecimal changeAmount = BigDecimal.ZERO;
 
-        if ("Cash".equalsIgnoreCase(paymentMethod))
+        if ("Cash".equals(paymentMethod))
         {
             if (cashValue.isEmpty())
             {
@@ -524,7 +539,6 @@ public class PosApiServer
                 throw new IllegalArgumentException("Cash amount is less than the order total.");
             }
             changeAmount = MoneyUtils.scale(cashAmount.subtract(totals.getTotal()));
-            paymentMethod = "Cash";
         }
 
         saleRepository.saveSale(cartItems, totals, paymentMethod, cashAmount, changeAmount);
@@ -541,7 +555,7 @@ public class PosApiServer
 
     private Map<String, Object> refundSale(HttpExchange exchange) throws IOException, SQLException
     {
-        Map<String, String> parameters = parseQuery(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+        Map<String, String> parameters = parseQuery(readBody(exchange));
         int saleId = parsePositiveInt(parameters.get("saleId"), -1);
         if (saleId <= 0)
         {
@@ -559,7 +573,7 @@ public class PosApiServer
 
     private Map<String, Object> saveProduct(HttpExchange exchange) throws IOException, SQLException
     {
-        Map<String, String> parameters = parseQuery(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+        Map<String, String> parameters = parseQuery(readBody(exchange));
         Integer productId = parsePositiveInt(parameters.get("id"), -1);
         String name = parameters.getOrDefault("name", "").trim();
         String category = parameters.getOrDefault("category", "").trim();
@@ -606,9 +620,17 @@ public class PosApiServer
 
     private Map<String, Object> adjustInventory(HttpExchange exchange) throws IOException, SQLException
     {
-        Map<String, String> parameters = parseQuery(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+        Map<String, String> parameters = parseQuery(readBody(exchange));
         int productId = parsePositiveInt(parameters.get("productId"), -1);
-        int quantityDelta = Integer.parseInt(parameters.getOrDefault("quantityDelta", "0"));
+        int quantityDelta;
+        try
+        {
+            quantityDelta = Integer.parseInt(parameters.getOrDefault("quantityDelta", "0").trim());
+        }
+        catch (NumberFormatException ex)
+        {
+            throw new IllegalArgumentException("Stock change must be a whole number.");
+        }
         String movementType = parameters.getOrDefault("movementType", "ADJUSTMENT").trim();
         String note = parameters.getOrDefault("note", "").trim();
 
@@ -627,7 +649,8 @@ public class PosApiServer
 
     private List<CartItem> buildCartItems(String itemsValue) throws SQLException
     {
-        List<CartItem> cartItems = new ArrayList<>();
+        // Merge repeated product IDs so stock is checked against the combined quantity.
+        Map<Integer, Integer> quantities = new LinkedHashMap<>();
         String[] entries = itemsValue.split(",");
 
         for (String entry : entries)
@@ -643,25 +666,40 @@ public class PosApiServer
                 throw new IllegalArgumentException("Cart items must be productId:quantity pairs.");
             }
 
-            int productId = Integer.parseInt(parts[0].trim());
-            int quantity = Integer.parseInt(parts[1].trim());
+            int productId;
+            int quantity;
+            try
+            {
+                productId = Integer.parseInt(parts[0].trim());
+                quantity = Integer.parseInt(parts[1].trim());
+            }
+            catch (NumberFormatException ex)
+            {
+                throw new IllegalArgumentException("Cart items must be productId:quantity pairs.");
+            }
+
             if (productId <= 0 || quantity <= 0)
             {
                 throw new IllegalArgumentException("Cart item product IDs and quantities must be positive.");
             }
 
-            Product product = productRepository.findById(productId);
+            int combined = quantities.getOrDefault(productId, 0) + quantity;
+            if (combined > MAX_LINE_QUANTITY)
+            {
+                throw new IllegalArgumentException("Quantity per product cannot exceed " + MAX_LINE_QUANTITY + ".");
+            }
+            quantities.put(productId, combined);
+        }
+
+        List<CartItem> cartItems = new ArrayList<>();
+        for (Map.Entry<Integer, Integer> entry : quantities.entrySet())
+        {
+            Product product = productRepository.findById(entry.getKey());
             if (product == null || !product.isActive())
             {
                 throw new IllegalArgumentException("Product is unavailable.");
             }
-
-            CartItem item = new CartItem(product);
-            for (int count = 1; count < quantity; count++)
-            {
-                item.incrementQuantity();
-            }
-            cartItems.add(item);
+            cartItems.add(new CartItem(product, entry.getValue()));
         }
 
         return cartItems;
@@ -669,16 +707,7 @@ public class PosApiServer
 
     private CartTotals calculateTotals(List<CartItem> cartItems)
     {
-        BigDecimal subtotal = BigDecimal.ZERO;
-        for (CartItem item : cartItems)
-        {
-            subtotal = subtotal.add(item.getLineTotal());
-        }
-
-        subtotal = MoneyUtils.scale(subtotal);
-        BigDecimal tax = MoneyUtils.scale(subtotal.multiply(TAX_RATE_PERCENT).divide(BigDecimal.valueOf(100)));
-        BigDecimal total = MoneyUtils.scale(subtotal.add(tax));
-        return new CartTotals(subtotal, tax, total);
+        return CartService.calculateTotals(cartItems, TAX_RATE_PERCENT);
     }
 
     private List<Map<String, Object>> productsToList(List<Product> products)
@@ -810,6 +839,28 @@ public class PosApiServer
         return parameters;
     }
 
+    private String readBody(HttpExchange exchange) throws IOException
+    {
+        try (InputStream body = exchange.getRequestBody())
+        {
+            byte[] bytes = body.readNBytes(MAX_REQUEST_BODY_BYTES + 1);
+            if (bytes.length > MAX_REQUEST_BODY_BYTES)
+            {
+                // Read and discard the rest (bounded) so the client receives the error
+                // instead of a connection reset from closing mid-upload.
+                byte[] discard = new byte[8192];
+                long drained = 0;
+                int count;
+                while (drained < MAX_DRAIN_BYTES && (count = body.read(discard)) > 0)
+                {
+                    drained += count;
+                }
+                throw new PayloadTooLargeException();
+            }
+            return new String(bytes, StandardCharsets.UTF_8);
+        }
+    }
+
     private int parsePositiveInt(String value, int defaultValue)
     {
         if (value == null || value.trim().isEmpty())
@@ -888,8 +939,16 @@ public class PosApiServer
         sendBytes(exchange, statusCode, "application/json; charset=utf-8", body);
     }
 
+    private void setSecurityHeaders(HttpExchange exchange)
+    {
+        exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+        exchange.getResponseHeaders().set("X-Frame-Options", "DENY");
+        exchange.getResponseHeaders().set("Referrer-Policy", "no-referrer");
+    }
+
     private void sendBytes(HttpExchange exchange, int statusCode, String contentType, byte[] body) throws IOException
     {
+        setSecurityHeaders(exchange);
         exchange.getResponseHeaders().set("Content-Type", contentType);
         exchange.getResponseHeaders().set("Cache-Control", "no-store");
         exchange.sendResponseHeaders(statusCode, body.length);
@@ -903,6 +962,7 @@ public class PosApiServer
     {
         String fileName = "javapos-export-" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")) + ".json";
         byte[] body = JsonUtils.toJson(buildBackupExport()).getBytes(StandardCharsets.UTF_8);
+        setSecurityHeaders(exchange);
         exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
         exchange.getResponseHeaders().set("Content-Disposition", "attachment; filename=\"" + fileName + "\"");
         exchange.getResponseHeaders().set("Cache-Control", "no-store");
@@ -981,16 +1041,25 @@ public class PosApiServer
 
     private Map<String, Object> login(HttpExchange exchange) throws IOException, SQLException
     {
-        Map<String, String> parameters = parseQuery(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+        Map<String, String> parameters = parseQuery(readBody(exchange));
         String username = parameters.getOrDefault("username", "").trim();
         String password = parameters.getOrDefault("password", "");
         String newPassword = parameters.getOrDefault("newPassword", "");
 
+        String clientAddress = exchange.getRemoteAddress().getAddress().getHostAddress();
+        long waitSeconds = loginThrottle.secondsUntilAllowed(username, clientAddress);
+        if (waitSeconds > 0)
+        {
+            throw new TooManyAttemptsException(waitSeconds);
+        }
+
         UserAccount user = userRepository.authenticate(username, password);
         if (user == null || !user.isActive())
         {
+            loginThrottle.recordFailure(username, clientAddress);
             throw new SecurityException("UNAUTHORIZED");
         }
+        loginThrottle.recordSuccess(username, clientAddress);
 
         if (user.mustChangePassword())
         {
@@ -1031,9 +1100,24 @@ public class PosApiServer
         );
     }
 
-    private UserAccount authenticateRequest(HttpExchange exchange)
+    private UserAccount authenticateRequest(HttpExchange exchange) throws SQLException
     {
-        return webSessionManager.getUser(readToken(exchange));
+        String token = readToken(exchange);
+        UserAccount sessionUser = webSessionManager.getUser(token);
+        if (sessionUser == null)
+        {
+            return null;
+        }
+
+        // Re-read the account so deactivating a user or changing their role
+        // takes effect on their open sessions straight away.
+        UserAccount currentUser = userRepository.findById(sessionUser.getId());
+        if (currentUser == null || !currentUser.isActive())
+        {
+            webSessionManager.removeSession(token);
+            return null;
+        }
+        return currentUser;
     }
 
     private String readToken(HttpExchange exchange)
@@ -1046,6 +1130,25 @@ public class PosApiServer
         if (user == null)
         {
             throw new SecurityException("UNAUTHORIZED");
+        }
+    }
+
+    private static final class PayloadTooLargeException extends RuntimeException
+    {
+        private PayloadTooLargeException()
+        {
+            super("Request body is too large.");
+        }
+    }
+
+    private static final class TooManyAttemptsException extends RuntimeException
+    {
+        private final long retryAfterSeconds;
+
+        private TooManyAttemptsException(long retryAfterSeconds)
+        {
+            super("Too many failed sign-in attempts. Try again in " + retryAfterSeconds + " seconds.");
+            this.retryAfterSeconds = retryAfterSeconds;
         }
     }
 

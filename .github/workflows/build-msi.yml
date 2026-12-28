@@ -25,6 +25,11 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      - name: Run tests
+        working-directory: POSApp-main
+        shell: cmd
+        run: run-tests.bat
+
       - name: Build MSI installer
         working-directory: POSApp-main
         shell: cmd
