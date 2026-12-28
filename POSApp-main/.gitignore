@@ -6,6 +6,7 @@
 # Packaged installers and generated runtime images
 /installer/
 /tools/wix314/
+/tools/*.zip
 
 # Runtime logs
 *.log
