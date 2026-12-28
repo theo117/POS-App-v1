@@ -7,8 +7,17 @@ public class CartItem
 
     public CartItem(Product product)
     {
+        this(product, 1);
+    }
+
+    public CartItem(Product product, int quantity)
+    {
+        if (quantity <= 0)
+        {
+            throw new IllegalArgumentException("Quantity must be positive.");
+        }
         this.product = product;
-        this.quantity = 1;
+        this.quantity = quantity;
     }
 
     public Product getProduct()

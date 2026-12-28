@@ -11,9 +11,16 @@ public class WebSessionManager
 
     public String createSession(UserAccount user)
     {
+        purgeExpiredSessions();
         String token = UUID.randomUUID().toString();
         sessions.put(token, new SessionRecord(user, Instant.now()));
         return token;
+    }
+
+    private void purgeExpiredSessions()
+    {
+        Instant now = Instant.now();
+        sessions.values().removeIf(record -> Duration.between(record.lastActivityAt, now).compareTo(SESSION_TIMEOUT) > 0);
     }
 
     public UserAccount getUser(String token)
@@ -50,7 +57,7 @@ public class WebSessionManager
     private static final class SessionRecord
     {
         private final UserAccount user;
-        private Instant lastActivityAt;
+        private volatile Instant lastActivityAt;
 
         private SessionRecord(UserAccount user, Instant lastActivityAt)
         {

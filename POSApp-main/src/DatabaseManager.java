@@ -16,7 +16,13 @@ public class DatabaseManager
 
     public DatabaseManager()
     {
-        this.appDirectory = resolveApplicationDataDirectory();
+        this(resolveApplicationDataDirectory());
+    }
+
+    /** Uses a database in the given directory; tests pass a temporary folder. */
+    public DatabaseManager(Path appDirectory)
+    {
+        this.appDirectory = appDirectory;
         this.databasePath = appDirectory.resolve(DATABASE_FILE_NAME);
         this.jdbcUrl = "jdbc:sqlite:" + databasePath.toString();
     }
@@ -86,6 +92,8 @@ public class DatabaseManager
                     + "FOREIGN KEY (sale_id) REFERENCES sales(id)"
                     + ")"
             );
+            // Nullable: rows written before this column existed only have product_name.
+            ensureColumnExists(statement, "sale_items", "product_id", "INTEGER");
             statement.executeUpdate(
                 "CREATE TABLE IF NOT EXISTS stock_movements ("
                     + "id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -138,7 +146,7 @@ public class DatabaseManager
         statement.executeUpdate("ALTER TABLE " + tableName + " ADD COLUMN " + columnName + " " + columnDefinition);
     }
 
-    private Path resolveApplicationDataDirectory()
+    private static Path resolveApplicationDataDirectory()
     {
         String localAppData = System.getenv("LOCALAPPDATA");
         Path resolvedDirectory;

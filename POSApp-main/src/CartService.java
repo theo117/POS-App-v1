@@ -62,6 +62,11 @@ public class CartService
 
     public CartTotals calculateTotals()
     {
+        return calculateTotals(items, taxRatePercent);
+    }
+
+    public static CartTotals calculateTotals(List<CartItem> items, BigDecimal taxRatePercent)
+    {
         BigDecimal subtotal = BigDecimal.ZERO;
 
         for (CartItem item : items)

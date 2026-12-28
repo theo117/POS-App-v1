@@ -25,6 +25,21 @@ If Ant is not installed, you can still compile the source directly:
 javac -cp lib/sqlite-jdbc-3.49.1.0.jar -d /tmp/javapos-classes src/*.java
 ```
 
+## Tests
+
+The JUnit 5 suite covers checkout totals and VAT, stock reservation, refunds,
+user accounts and passwords, login throttling, and the web API over real HTTP.
+Each test uses its own temporary database, so your store data is never touched.
+JUnit is included in `lib/test/`, so nothing needs installing:
+
+```sh
+./run-tests.sh        # Linux / macOS
+run-tests.bat         # Windows
+```
+
+Tests live in `test/` and run automatically on GitHub for every push
+(`.github/workflows/tests.yml`). The MSI build also runs them first.
+
 ## Run
 
 After building with Ant:
