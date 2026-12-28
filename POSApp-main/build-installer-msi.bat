@@ -6,7 +6,7 @@ REM Build and package JavaPOS as a Windows MSI without Ant.
 cd /d "%~dp0"
 
 set "APP_NAME=JavaPOS"
-set "APP_VERSION=1.0.0"
+set "APP_VERSION=1.0.1"
 set "VENDOR=JavaPOS"
 set "APP_DESCRIPTION=Modern desktop point-of-sale for sales, inventory, receipts, and daily closeout."
 set "APP_COPYRIGHT=Copyright 2026 JavaPOS"
